@@ -6,6 +6,7 @@ import java.lang.management.ManagementFactory
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
+import java.time.Instant
 import java.util.concurrent.TimeUnit
 import kotlin.streams.asSequence
 
@@ -20,11 +21,18 @@ data class GpuStats(
 
 data class NetworkStats(val receivedBytesPerSecond: Long, val transmittedBytesPerSecond: Long)
 
+data class ClaudeUsageWindow(val usedPercent: Int, val resetsAt: Long?) {
+    val remainingPercent: Int get() = 100 - usedPercent
+}
+
+data class ClaudeUsage(val fiveHour: ClaudeUsageWindow?, val sevenDay: ClaudeUsageWindow?)
+
 data class MonitorSnapshot(
     val cpuPercent: Int,
     val ramPercent: Int,
     val network: NetworkStats,
     val gpus: List<GpuStats>,
+    val claudeUsage: ClaudeUsage? = null,
 )
 
 /** Linux system metrics. Unsupported or unavailable readings are reported as -1. */
@@ -35,7 +43,33 @@ object SystemStats {
 
     private data class NetworkCounters(val received: Long, val transmitted: Long)
 
-    fun snapshot(): MonitorSnapshot = MonitorSnapshot(cpu(), ram(), network(), gpus())
+    fun snapshot(): MonitorSnapshot = MonitorSnapshot(cpu(), ram(), network(), gpus(), claudeUsage())
+
+    internal fun parseClaudeUsage(json: String): ClaudeUsage? {
+        fun window(name: String): ClaudeUsageWindow? {
+            val body = Regex("\\\"" + Regex.escape(name) + "\\\"\\s*:\\s*\\{([^}]*)}").find(json)
+                ?.groupValues?.get(1) ?: return null
+            val used = Regex("\\\"used_percentage\\\"\\s*:\\s*([0-9]+(?:\\.[0-9]+)?)")
+                .find(body)?.groupValues?.get(1)?.toDoubleOrNull()?.toInt()?.coerceIn(0, 100) ?: return null
+            val reset = Regex("\\\"resets_at\\\"\\s*:\\s*(?:\\\"([^\\\"]+)\\\"|([0-9]+))")
+                .find(body)?.let { match ->
+                    match.groupValues[1].takeIf(String::isNotEmpty)?.let { runCatching { Instant.parse(it).epochSecond }.getOrNull() }
+                        ?: match.groupValues[2].toLongOrNull()
+                }
+            return ClaudeUsageWindow(used, reset)
+        }
+        val usage = ClaudeUsage(window("five_hour"), window("seven_day"))
+        return usage.takeIf { it.fiveHour != null || it.sevenDay != null }
+    }
+
+    private fun claudeUsage(): ClaudeUsage? {
+        val path = Paths.get(System.getProperty("user.home"), ".cache", "system-monitor", "claude-usage.json")
+        return try {
+            if (!Files.isRegularFile(path)) null else parseClaudeUsage(Files.readString(path))
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     fun cpu(): Int = os?.cpuLoad?.takeIf { it >= 0 }?.let { (it * 100).toInt().coerceIn(0, 100) } ?: -1
 

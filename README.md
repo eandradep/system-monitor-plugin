@@ -16,6 +16,7 @@ Plugin para IntelliJ IDEA y WebStorm que muestra el uso del equipo mientras trab
 - **CPU y RAM:** anillos compactos en la barra de estado.
 - **GPU:** un anillo por dispositivo AMD, Intel o NVIDIA; cada tarjeta incluye uso y, cuando el controlador lo expone, memoria gráfica.
 - **Red:** mini gráfica de descarga y subida en la barra de estado, con valores de velocidad.
+- **Claude Code:** anillo con el porcentaje usado y tooltip con el uso disponible en ventanas de 5 horas y 7 días. Requiere activar el puente de status line incluido.
 - **System Monitor:** ventana de herramientas anclada abajo con tarjetas de CPU, memoria, red e información ampliada por GPU.
 - **Actualización periódica:** lecturas cada dos segundos; los datos no disponibles se muestran como n/d.
 
@@ -58,6 +59,21 @@ ls /sys/class/drm/card*/device/
 
 La lectura Intel requiere <code>intel-gpu-tools</code> y acceso a los contadores de rendimiento. AMD depende de que el controlador <code>amdgpu</code> publique las métricas en sysfs.
 
+### Uso de Claude Code
+
+El plugin lee los porcentajes que Claude Code entrega a su status line y no accede a sus credenciales. Para habilitarlo, configura `~/.claude/settings.json` para ejecutar `scripts/claude-usage-statusline.py` como `statusLine.command`, usando la ruta absoluta del repositorio. Si ya tienes un status line configurado, combina ambos comandos antes de reemplazar esa configuración.
+
+~~~json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "/ruta/absoluta/system-monitor-plugin/scripts/claude-usage-statusline.py"
+  }
+}
+~~~
+
+El puente guarda solo `rate_limits.five_hour` y `rate_limits.seven_day` en `~/.cache/system-monitor/claude-usage.json`. El anillo representa el uso de la ventana de 5 horas cuando está disponible, y el tooltip muestra uso y porcentaje restante para ambas ventanas. Claude puede tardar en enviar estos campos hasta completar una respuesta; mientras no haya datos, el medidor muestra `--`.
+
 ## 📦 Instalar el paquete
 
 Genera el ZIP:
@@ -66,7 +82,7 @@ Genera el ZIP:
 ./gradlew buildPlugin
 ~~~
 
-En IntelliJ IDEA o WebStorm abre **Settings → Plugins → ⚙ → Install Plugin from Disk…**, selecciona <code>build/distributions/system-monitor-plugin-1.0.0.zip</code> y reinicia el IDE si lo solicita.
+En IntelliJ IDEA o WebStorm abre **Settings → Plugins → ⚙ → Install Plugin from Disk…**, selecciona <code>build/distributions/system-monitor-plugin-1.0.1.zip</code> y reinicia el IDE si lo solicita.
 
 ## 🛠️ Desarrollo
 

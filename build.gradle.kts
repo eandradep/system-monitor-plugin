@@ -7,7 +7,7 @@ plugins {
 }
 
 group = "dev.eandrade"
-version = "1.0.0"
+version = "1.0.1"
 
 repositories {
     mavenCentral()
@@ -26,6 +26,9 @@ kotlin { jvmToolchain(21) }
 
 intellijPlatform {
     buildSearchableOptions = false
+    publishing {
+        token = providers.gradleProperty("intellijPlatformPublishingToken")
+    }
     pluginConfiguration {
         ideaVersion { sinceBuild = "252" }
     }

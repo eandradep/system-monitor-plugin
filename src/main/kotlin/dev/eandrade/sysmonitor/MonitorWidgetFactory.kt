@@ -112,10 +112,12 @@ private object MonitorDataFeed {
 private class StatusSummaryPanel : JComponent() {
     private var labels = listOf("CPU", "RAM")
     private var values = intArrayOf(-1, -1)
+    private var currentClaudeUsage: ClaudeUsage? = null
     private val receivedHistory = java.util.ArrayDeque<Long>()
     private val transmittedHistory = java.util.ArrayDeque<Long>()
     private val gaugeSize = 26
     private val gap = 7
+    private val claudeWidth = 48
     private val networkGap = 8
     private val networkWidth = 58
     private val networkHeight = 20
@@ -127,6 +129,7 @@ private class StatusSummaryPanel : JComponent() {
     }
 
     fun update(snapshot: MonitorSnapshot) {
+        currentClaudeUsage = snapshot.claudeUsage
         val nextLabels = listOf("CPU", "RAM") + snapshot.gpus.indices.map { "G" + (it + 1) }
         if (nextLabels != labels) {
             labels = nextLabels
@@ -146,13 +149,17 @@ private class StatusSummaryPanel : JComponent() {
         }
         tooltipLines += "Red ↓ " + formatRate(snapshot.network.receivedBytesPerSecond) +
             "  ↑ " + formatRate(snapshot.network.transmittedBytesPerSecond)
+        snapshot.claudeUsage?.let { usage ->
+            usage.fiveHour?.let { tooltipLines += "Claude 5 h: ${it.usedPercent}% usado, ${it.remainingPercent}% disponible" }
+            usage.sevenDay?.let { tooltipLines += "Claude 7 días: ${it.usedPercent}% usado, ${it.remainingPercent}% disponible" }
+        }
         toolTipText = tooltipLines.joinToString("  |  ")
         repaint()
     }
 
     private fun updatePreferredSize() {
         val gaugesWidth = labels.size * gaugeSize + (labels.size - 1) * gap + 8
-        preferredSize = Dimension(gaugesWidth + networkGap + networkWidth, gaugeSize + 4)
+        preferredSize = Dimension(gaugesWidth + networkGap + claudeWidth + networkGap + networkWidth, gaugeSize + 4)
     }
 
     private fun addNetworkSample(history: java.util.ArrayDeque<Long>, value: Long) {
@@ -181,13 +188,47 @@ private class StatusSummaryPanel : JComponent() {
             g.drawString(text, x + (gaugeSize - metrics.stringWidth(text)) / 2f, y + gaugeSize / 2f + metrics.ascent / 2f - 1)
         }
         val gaugesWidth = labels.size * gaugeSize + (labels.size - 1) * gap + 8
-        val networkX = gaugesWidth + networkGap.toFloat()
+        val claudeX = gaugesWidth + networkGap.toFloat()
         val separatorX = gaugesWidth + networkGap / 2f
         g.stroke = BasicStroke(1f)
         g.color = Color(128, 128, 128, 100)
         g.drawLine(separatorX.toInt(), 4, separatorX.toInt(), height - 4)
+        drawClaudeGauge(g, claudeX, (height - gaugeSize) / 2f)
+        val networkX = gaugesWidth + networkGap + claudeWidth + networkGap.toFloat()
+        g.drawLine((networkX - networkGap / 2f).toInt(), 4, (networkX - networkGap / 2f).toInt(), height - 4)
         drawNetworkSparkline(g, networkX, (height - networkHeight) / 2f)
         g.dispose()
+    }
+
+    private fun drawClaudeGauge(graphics: Graphics2D, x: Float, y: Float) {
+        val usage = currentClaudeUsage
+        val percent = usage?.fiveHour?.usedPercent ?: usage?.sevenDay?.usedPercent ?: -1
+        val size = 24f
+        graphics.stroke = BasicStroke(2.6f)
+        graphics.color = Color(128, 128, 128, 70)
+        graphics.draw(Arc2D.Float(x + 1, y + 1, size - 2, size - 2, 0f, 360f, Arc2D.OPEN))
+        if (percent >= 0) {
+            graphics.color = Color(0xD9, 0x77, 0x57)
+            graphics.draw(Arc2D.Float(x + 1, y + 1, size - 2, size - 2, 90f, -360f * percent / 100f, Arc2D.OPEN))
+        }
+        val cx = x + size / 2
+        val cy = y + size / 2
+        graphics.color = Color(0xD9, 0x77, 0x57)
+        graphics.stroke = BasicStroke(1.25f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
+        for (i in 0 until 8) {
+            val angle = Math.PI * i / 4
+            graphics.drawLine(
+                (cx + kotlin.math.cos(angle).toFloat() * 3f).toInt(),
+                (cy + kotlin.math.sin(angle).toFloat() * 3f).toInt(),
+                (cx + kotlin.math.cos(angle).toFloat() * 6.5f).toInt(),
+                (cy + kotlin.math.sin(angle).toFloat() * 6.5f).toInt(),
+            )
+        }
+        graphics.fillOval((cx - 1.5f).toInt(), (cy - 1.5f).toInt(), 3, 3)
+        graphics.font = (font ?: Font(Font.SANS_SERIF, Font.PLAIN, 8)).deriveFont(8f)
+        graphics.color = foreground ?: Color.GRAY
+        val text = if (percent >= 0) "$percent%" else "--"
+        graphics.drawString(text, x + size + 3, y + size / 2 + graphics.fontMetrics.ascent / 2f - 1)
     }
 
     private fun drawNetworkSparkline(graphics: Graphics2D, x: Float, y: Float) {
