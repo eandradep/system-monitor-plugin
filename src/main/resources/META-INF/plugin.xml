@@ -1,0 +1,14 @@
+<idea-plugin>
+    <id>dev.eandrade.sysmonitor</id>
+    <name>System Monitor Gauges</name>
+    <vendor>eandrade</vendor>
+    <description>Monitorea CPU, memoria, red y tarjetas NVIDIA y AMD desde el IDE en Linux.</description>
+    <depends>com.intellij.modules.platform</depends>
+    <extensions defaultExtensionNs="com.intellij">
+        <statusBarWidgetFactory id="SystemMonitorGauges"
+                                implementation="dev.eandrade.sysmonitor.MonitorWidgetFactory"/>
+        <toolWindow id="System Monitor"
+                    anchor="bottom"
+                    factoryClass="dev.eandrade.sysmonitor.MonitorToolWindowFactory"/>
+    </extensions>
+</idea-plugin>
