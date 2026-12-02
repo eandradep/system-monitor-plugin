@@ -108,7 +108,7 @@ Genera el ZIP:
 ./gradlew buildPlugin
 ~~~
 
-En IntelliJ IDEA o WebStorm abre **Settings → Plugins → ⚙ → Install Plugin from Disk…**, selecciona <code>build/distributions/system-monitor-plugin-1.0.1.zip</code> y reinicia el IDE si lo solicita.
+En IntelliJ IDEA o WebStorm abre **Settings → Plugins → ⚙ → Install Plugin from Disk…**, selecciona <code>build/distributions/system-monitor-plugin-1.0.2.zip</code> y reinicia el IDE si lo solicita.
 
 ## 🛠️ Desarrollo
 

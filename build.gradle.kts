@@ -7,7 +7,7 @@ plugins {
 }
 
 group = "dev.eandrade"
-version = "1.0.1"
+version = "1.0.2"
 
 repositories {
     mavenCentral()
@@ -32,7 +32,7 @@ intellijPlatform {
     pluginConfiguration {
         description = "Monitorea CPU, RAM, red y GPU AMD, Intel y NVIDIA en IDEs IntelliJ; muestra cuotas semanales de Claude Code, Codex y Antigravity y modelos locales de Ollama. Red y GPU están implementadas actualmente para Linux."
         changeNotes = """
-            <h3>Novedades de la versión 1.0.1</h3>
+            <h3>Novedades de la versión 1.0.2</h3>
             <ul>
               <li>Indicadores y tooltips independientes para Claude Code, Codex, Antigravity y Ollama, con iconos de marca y estados visuales.</li>
               <li>Los anillos muestran el consumo diario o de la ventana corta; si esa ventana no está disponible, usan el porcentaje semanal. Los tooltips muestran cuota semanal restante y reinicio.</li>

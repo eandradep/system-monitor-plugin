@@ -58,7 +58,7 @@ internal object CodexUsageReader {
         val reader = BufferedReader(InputStreamReader(process.inputStream, StandardCharsets.UTF_8))
         val writer = OutputStreamWriter(process.outputStream, StandardCharsets.UTF_8)
         try {
-            writeMessage(writer, """{"method":"initialize","id":0,"params":{"clientInfo":{"name":"system-monitor-gauges","title":"System Monitor","version":"1.0.1"},"capabilities":{"experimentalApi":false}}}""")
+            writeMessage(writer, """{"method":"initialize","id":0,"params":{"clientInfo":{"name":"system-monitor-gauges","title":"System Monitor","version":"1.0.2"},"capabilities":{"experimentalApi":false}}}""")
             if (readResponse(reader, "0") == null) return null
             writeMessage(writer, """{"method":"initialized","params":{}}""")
             writeMessage(writer, """{"method":"account/rateLimits/read","id":1,"params":{}}""")
