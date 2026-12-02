@@ -2,6 +2,7 @@ package dev.eandrade.sysmonitor
 
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.util.IconLoader
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.wm.CustomStatusBarWidget
 import com.intellij.openapi.wm.StatusBar
@@ -22,7 +23,11 @@ import java.awt.Font
 import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.RenderingHints
+import java.awt.event.MouseEvent
 import java.awt.geom.Arc2D
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ScheduledFuture
@@ -113,23 +118,59 @@ private class StatusSummaryPanel : JComponent() {
     private var labels = listOf("CPU", "RAM")
     private var values = intArrayOf(-1, -1)
     private var currentClaudeUsage: ClaudeUsage? = null
+    private var currentCodexUsage: CodexUsage? = null
+    private var currentAntigravityUsage: AntigravityUsage? = null
+    private var currentOllamaStatus: OllamaStatus? = null
+    private var claudeInstalled = false
+    private var codexInstalled = false
+    private var antigravityInstalled = false
+    private val codexMarkIcon = IconLoader.getIcon("/icons/openai-mark.svg", StatusSummaryPanel::class.java)
+    private val codexMarkMutedIcon = IconLoader.getIcon("/icons/openai-mark-muted.svg", StatusSummaryPanel::class.java)
+    private val antigravityMarkIcon = IconLoader.getIcon("/icons/antigravity-mark.svg", StatusSummaryPanel::class.java)
+    private val antigravityMarkMutedIcon = IconLoader.getIcon("/icons/antigravity-mark-muted.svg", StatusSummaryPanel::class.java)
+    private val ollamaMarkIcon = IconLoader.getIcon("/icons/ollama-mark.svg", StatusSummaryPanel::class.java)
+    private val ollamaMarkMutedIcon = IconLoader.getIcon("/icons/ollama-mark-muted.svg", StatusSummaryPanel::class.java)
     private val receivedHistory = java.util.ArrayDeque<Long>()
     private val transmittedHistory = java.util.ArrayDeque<Long>()
     private val gaugeSize = 26
     private val gap = 7
     private val claudeWidth = 48
+    private val codexWidth = 48
+    private val antigravityWidth = 48
+    private val ollamaWidth = 48
     private val networkGap = 8
     private val networkWidth = 58
     private val networkHeight = 20
 
+    private fun visibleUsageIndicators(): List<UsageIndicator> = availableUsageIndicators(
+        claudeInstalled, codexInstalled, antigravityInstalled, currentOllamaStatus?.installed == true,
+    )
+
+    private fun usageIndicatorBounds(): List<UsageIndicatorBounds> {
+        val gaugesWidth = labels.size * gaugeSize + (labels.size - 1) * gap + 8
+        val networkX = gaugesWidth + networkGap
+        val providerStart = networkX + networkWidth + networkGap
+        return visibleUsageIndicators().mapIndexed { index, indicator ->
+            val start = providerStart + index * (claudeWidth + 2)
+            UsageIndicatorBounds(indicator, start, start + claudeWidth)
+        }
+    }
+
     init {
         updatePreferredSize()
         cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
-        toolTipText = "System Monitor"
+        toolTipText = " "
     }
 
     fun update(snapshot: MonitorSnapshot) {
+        val previousIndicators = visibleUsageIndicators()
         currentClaudeUsage = snapshot.claudeUsage
+        currentCodexUsage = snapshot.codexUsage
+        currentAntigravityUsage = snapshot.antigravityUsage
+        currentOllamaStatus = snapshot.ollamaStatus
+        claudeInstalled = snapshot.claudeInstalled || snapshot.claudeUsage != null
+        codexInstalled = snapshot.codexInstalled || snapshot.codexUsage != null
+        antigravityInstalled = snapshot.antigravityInstalled || snapshot.antigravityUsage != null
         val nextLabels = listOf("CPU", "RAM") + snapshot.gpus.indices.map { "G" + (it + 1) }
         if (nextLabels != labels) {
             labels = nextLabels
@@ -138,28 +179,56 @@ private class StatusSummaryPanel : JComponent() {
         }
         values = intArrayOf(snapshot.cpuPercent, snapshot.ramPercent) +
             snapshot.gpus.map { it.utilizationPercent }.toIntArray()
+        if (previousIndicators != visibleUsageIndicators()) {
+            updatePreferredSize()
+            revalidate()
+        }
         addNetworkSample(receivedHistory, snapshot.network.receivedBytesPerSecond)
         addNetworkSample(transmittedHistory, snapshot.network.transmittedBytesPerSecond)
-        val tooltipLines = mutableListOf(
-            "CPU " + formatPercent(snapshot.cpuPercent),
-            "RAM " + formatPercent(snapshot.ramPercent),
-        )
-        snapshot.gpus.forEachIndexed { index, gpu ->
-            tooltipLines += "G" + (index + 1) + " " + gpu.name + " " + formatPercent(gpu.utilizationPercent)
-        }
-        tooltipLines += "Red ↓ " + formatRate(snapshot.network.receivedBytesPerSecond) +
-            "  ↑ " + formatRate(snapshot.network.transmittedBytesPerSecond)
-        snapshot.claudeUsage?.let { usage ->
-            usage.fiveHour?.let { tooltipLines += "Claude 5 h: ${it.usedPercent}% usado, ${it.remainingPercent}% disponible" }
-            usage.sevenDay?.let { tooltipLines += "Claude 7 días: ${it.usedPercent}% usado, ${it.remainingPercent}% disponible" }
-        }
-        toolTipText = tooltipLines.joinToString("  |  ")
         repaint()
+    }
+
+    override fun getToolTipText(event: MouseEvent): String? {
+        return when (usageIndicatorAt(event.x, usageIndicatorBounds()) ?: return null) {
+            UsageIndicator.CLAUDE -> claudeTooltip()
+            UsageIndicator.CODEX -> codexTooltip()
+            UsageIndicator.ANTIGRAVITY -> antigravityTooltip()
+            UsageIndicator.OLLAMA -> ollamaTooltip()
+        }
+    }
+
+    private fun claudeTooltip(): String = currentClaudeUsage?.sevenDay?.let {
+        "Claude 7 días: queda ${it.remainingPercent}%; reinicia ${formatResetAt(it.resetsAt)}"
+    } ?: "Claude: cuota semanal no disponible"
+
+    private fun codexTooltip(): String = currentCodexUsage?.weeklyWindow?.let {
+        "Codex 7 días: queda ${it.remainingPercent}%; reinicia ${formatResetAt(it.resetsAt)}"
+    } ?: "Codex: cuota semanal no disponible"
+
+    private fun antigravityTooltip(): String = currentAntigravityUsage?.weeklyBuckets.orEmpty().takeIf { it.isNotEmpty() }?.joinToString("  |  ") { bucket ->
+            val remaining = bucket.remainingPercent?.let { "$it%" }
+                ?: bucket.remainingAmount?.let { "$it unidades" }
+                ?: "n/d"
+            "Antigravity ${bucket.id}: queda $remaining; reinicia ${formatResetAt(bucket.resetsAt)}"
+        } ?: "Antigravity: cuota semanal no disponible"
+
+    private fun ollamaTooltip(): String = when (val status = currentOllamaStatus) {
+        null -> "Ollama: comprobando disponibilidad"
+        else -> when {
+            !status.installed -> "Ollama: no instalado"
+            !status.serviceAvailable -> "Ollama: servicio no disponible"
+            status.models.isEmpty() -> "Ollama: sin modelos instalados"
+            else -> "Ollama (${status.models.size}): ${status.models.joinToString(", ")}"
+        }
     }
 
     private fun updatePreferredSize() {
         val gaugesWidth = labels.size * gaugeSize + (labels.size - 1) * gap + 8
-        preferredSize = Dimension(gaugesWidth + networkGap + claudeWidth + networkGap + networkWidth, gaugeSize + 4)
+        val providersWidth = visibleUsageIndicators().size * claudeWidth + (visibleUsageIndicators().size - 1).coerceAtLeast(0) * 2
+        preferredSize = Dimension(
+            gaugesWidth + networkGap + networkWidth + if (providersWidth > 0) networkGap + providersWidth else 0,
+            gaugeSize + 4,
+        )
     }
 
     private fun addNetworkSample(history: java.util.ArrayDeque<Long>, value: Long) {
@@ -188,21 +257,31 @@ private class StatusSummaryPanel : JComponent() {
             g.drawString(text, x + (gaugeSize - metrics.stringWidth(text)) / 2f, y + gaugeSize / 2f + metrics.ascent / 2f - 1)
         }
         val gaugesWidth = labels.size * gaugeSize + (labels.size - 1) * gap + 8
-        val claudeX = gaugesWidth + networkGap.toFloat()
-        val separatorX = gaugesWidth + networkGap / 2f
+        val indicators = visibleUsageIndicators()
+        val providersWidth = indicators.size * claudeWidth + (indicators.size - 1).coerceAtLeast(0) * 2
+        val networkX = gaugesWidth + networkGap.toFloat()
+        val providerStart = networkX + networkWidth + if (indicators.isNotEmpty()) networkGap.toFloat() else 0f
+        val separatorX = if (indicators.isNotEmpty()) networkX + networkWidth + networkGap / 2f else -1f
         g.stroke = BasicStroke(1f)
         g.color = Color(128, 128, 128, 100)
-        g.drawLine(separatorX.toInt(), 4, separatorX.toInt(), height - 4)
-        drawClaudeGauge(g, claudeX, (height - gaugeSize) / 2f)
-        val networkX = gaugesWidth + networkGap + claudeWidth + networkGap.toFloat()
-        g.drawLine((networkX - networkGap / 2f).toInt(), 4, (networkX - networkGap / 2f).toInt(), height - 4)
+        if (separatorX >= 0) g.drawLine(separatorX.toInt(), 4, separatorX.toInt(), height - 4)
+        indicators.forEachIndexed { index, indicator ->
+            val x = providerStart + index * (claudeWidth + 2f)
+            when (indicator) {
+                UsageIndicator.CLAUDE -> drawClaudeGauge(g, x, (height - gaugeSize) / 2f)
+                UsageIndicator.CODEX -> drawCodexGauge(g, x, (height - gaugeSize) / 2f)
+                UsageIndicator.ANTIGRAVITY -> drawAntigravityGauge(g, x, (height - gaugeSize) / 2f)
+                UsageIndicator.OLLAMA -> drawOllamaGauge(g, x, (height - gaugeSize) / 2f)
+            }
+        }
+        if (indicators.isNotEmpty()) g.drawLine(separatorX.toInt(), 4, separatorX.toInt(), height - 4)
         drawNetworkSparkline(g, networkX, (height - networkHeight) / 2f)
         g.dispose()
     }
 
     private fun drawClaudeGauge(graphics: Graphics2D, x: Float, y: Float) {
         val usage = currentClaudeUsage
-        val percent = usage?.fiveHour?.usedPercent ?: usage?.sevenDay?.usedPercent ?: -1
+        val percent = usage?.gaugeUsagePercent ?: -1
         val size = 24f
         graphics.stroke = BasicStroke(2.6f)
         graphics.color = Color(128, 128, 128, 70)
@@ -213,7 +292,8 @@ private class StatusSummaryPanel : JComponent() {
         }
         val cx = x + size / 2
         val cy = y + size / 2
-        graphics.color = Color(0xD9, 0x77, 0x57)
+        val color = if (percent >= 0) Color(0xD9, 0x77, 0x57) else Color.GRAY
+        graphics.color = color
         graphics.stroke = BasicStroke(1.25f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
         for (i in 0 until 8) {
             val angle = Math.PI * i / 4
@@ -229,6 +309,74 @@ private class StatusSummaryPanel : JComponent() {
         graphics.color = foreground ?: Color.GRAY
         val text = if (percent >= 0) "$percent%" else "--"
         graphics.drawString(text, x + size + 3, y + size / 2 + graphics.fontMetrics.ascent / 2f - 1)
+    }
+
+    private fun drawCodexGauge(graphics: Graphics2D, x: Float, y: Float) {
+        val percent = currentCodexUsage?.gaugeUsagePercent ?: -1
+        val size = 24f
+        val color = if (percent >= 0) Color(0x10, 0xA3, 0x7F) else Color.GRAY
+        graphics.stroke = BasicStroke(2.6f)
+        graphics.color = Color(128, 128, 128, 70)
+        graphics.draw(Arc2D.Float(x + 1, y + 1, size - 2, size - 2, 0f, 360f, Arc2D.OPEN))
+        if (percent >= 0) {
+            graphics.color = color
+            graphics.draw(Arc2D.Float(x + 1, y + 1, size - 2, size - 2, 90f, -360f * percent / 100f, Arc2D.OPEN))
+        }
+        val mark = if (percent >= 0) codexMarkIcon else codexMarkMutedIcon
+        mark.paintIcon(this, graphics, (x + (size - mark.iconWidth) / 2f).toInt(), (y + (size - mark.iconHeight) / 2f).toInt())
+        graphics.font = (font ?: Font(Font.SANS_SERIF, Font.PLAIN, 8)).deriveFont(8f)
+        graphics.color = foreground ?: Color.GRAY
+        graphics.drawString(if (percent >= 0) "$percent%" else "--", x + size + 3, y + size / 2 + graphics.fontMetrics.ascent / 2f - 1)
+    }
+
+    private fun drawAntigravityGauge(graphics: Graphics2D, x: Float, y: Float) {
+        val weeklyBuckets = currentAntigravityUsage?.weeklyBuckets.orEmpty()
+        val percent = currentAntigravityUsage?.gaugeUsagePercent ?: -1
+        val size = 24f
+        val color = if (weeklyBuckets.isNotEmpty()) Color(0x31, 0x86, 0xFF) else Color.GRAY
+        graphics.stroke = BasicStroke(2.6f)
+        graphics.color = Color(128, 128, 128, 70)
+        graphics.draw(Arc2D.Float(x + 1, y + 1, size - 2, size - 2, 0f, 360f, Arc2D.OPEN))
+        if (percent >= 0) {
+            graphics.color = color
+            graphics.draw(Arc2D.Float(x + 1, y + 1, size - 2, size - 2, 90f, -360f * percent / 100f, Arc2D.OPEN))
+        }
+        val mark = if (weeklyBuckets.isNotEmpty()) antigravityMarkIcon else antigravityMarkMutedIcon
+        mark.paintIcon(this, graphics, (x + (size - mark.iconWidth) / 2f).toInt(), (y + (size - mark.iconHeight) / 2f).toInt())
+        graphics.font = (font ?: Font(Font.SANS_SERIF, Font.PLAIN, 8)).deriveFont(8f)
+        graphics.color = foreground ?: Color.GRAY
+        graphics.drawString(if (percent >= 0) "$percent%" else "--", x + size + 3, y + size / 2 + graphics.fontMetrics.ascent / 2f - 1)
+    }
+
+    private fun drawOllamaGauge(graphics: Graphics2D, x: Float, y: Float) {
+        val status = currentOllamaStatus
+        val installed = status?.installed == true
+        val ready = installed && status?.serviceAvailable == true
+        val hasModels = ready && status?.models?.isNotEmpty() == true
+        val color = when {
+            hasModels -> Color(0x5B, 0x8C, 0x45)
+            installed -> Color(0xD9, 0x77, 0x06)
+            else -> Color(128, 128, 128)
+        }
+        val size = 24f
+        graphics.stroke = BasicStroke(2.6f)
+        graphics.color = Color(128, 128, 128, 70)
+        graphics.draw(Arc2D.Float(x + 1, y + 1, size - 2, size - 2, 0f, 360f, Arc2D.OPEN))
+        if (installed) {
+            graphics.color = color
+            graphics.draw(Arc2D.Float(x + 1, y + 1, size - 2, size - 2, 90f, -360f, Arc2D.OPEN))
+        }
+        val mark = if (hasModels) ollamaMarkIcon else ollamaMarkMutedIcon
+        mark.paintIcon(this, graphics, (x + (size - mark.iconWidth) / 2f).toInt(), (y + (size - mark.iconHeight) / 2f).toInt())
+        val count = when {
+            status == null -> "--"
+            !status.installed -> "--"
+            !status.serviceAvailable -> "!"
+            else -> status.models.size.toString()
+        }
+        graphics.font = (font ?: Font(Font.SANS_SERIF, Font.PLAIN, 8)).deriveFont(8f)
+        graphics.color = foreground ?: Color.GRAY
+        graphics.drawString(count, x + size + 3, y + size / 2 + graphics.fontMetrics.ascent / 2f - 1)
     }
 
     private fun drawNetworkSparkline(graphics: Graphics2D, x: Float, y: Float) {
@@ -379,7 +527,6 @@ private class GaugeCard(title: String) : JPanel(BorderLayout(4, 4)) {
     fun update(value: Int, description: String) {
         dial.value = value
         details.text = description
-        toolTipText = description
         repaint()
     }
 }
@@ -403,7 +550,6 @@ private class NetworkCard : JPanel(BorderLayout(4, 8)) {
         rates.add(download)
         rates.add(upload)
         add(rates, BorderLayout.SOUTH)
-        toolTipText = "Tráfico agregado de interfaces distintas de lo"
     }
 
     fun update(network: NetworkStats) {
@@ -509,9 +655,14 @@ private fun gaugeColor(value: Int): Color = when {
     else -> Color(0xE5, 0x39, 0x35)
 }
 
+private fun formatResetAt(epochSeconds: Long?): String = epochSeconds?.let {
+    Instant.ofEpochSecond(it).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("dd/MM HH:mm", Locale.getDefault()))
+} ?: "n/d"
+
 private fun formatPercent(value: Int): String = if (value < 0) "n/d" else "$value%"
 
 private fun formatRate(bytesPerSecond: Long): String = when {
+    bytesPerSecond < 0 -> "n/d"
     bytesPerSecond < 1024 -> "$bytesPerSecond B/s"
     bytesPerSecond < 1024 * 1024 -> String.format(Locale.ROOT, "%.1f KiB/s", bytesPerSecond / 1024.0)
     else -> String.format(Locale.ROOT, "%.1f MiB/s", bytesPerSecond / (1024.0 * 1024.0))

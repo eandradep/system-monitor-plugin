@@ -16,7 +16,10 @@ Plugin para IntelliJ IDEA y WebStorm que muestra el uso del equipo mientras trab
 - **CPU y RAM:** anillos compactos en la barra de estado.
 - **GPU:** un anillo por dispositivo AMD, Intel o NVIDIA; cada tarjeta incluye uso y, cuando el controlador lo expone, memoria gráfica.
 - **Red:** mini gráfica de descarga y subida en la barra de estado, con valores de velocidad.
-- **Claude Code:** anillo con el porcentaje usado y tooltip con el uso disponible en ventanas de 5 horas y 7 días. Requiere activar el puente de status line incluido.
+- **Claude Code, Codex y Antigravity:** los anillos representan el consumo de la ventana diaria o corta disponible y recurren al porcentaje semanal si no existe otra; el tooltip de cada indicador muestra su cuota semanal y hora de reinicio. Aparecen al detectar su instalación; quedan grises cuando todavía no hay datos de cuota y toman su color cuando estos están disponibles. Claude usa el puente status line, Codex consulta su App Server local y Antigravity consulta `agy -p /usage` cada cinco minutos.
+- **Ollama:** indicador local de instalación, disponibilidad del servicio y cantidad de modelos; el tooltip lista sus nombres. Consulta `ollama list` en segundo plano cada 30 segundos.
+
+Los indicadores de CPU, RAM, GPU y red no muestran tooltips. Ollama aparece solo cuando está instalado y su tooltip, visible únicamente sobre su indicador, lista sus modelos.
 - **System Monitor:** ventana de herramientas anclada abajo con tarjetas de CPU, memoria, red e información ampliada por GPU.
 - **Actualización periódica:** lecturas cada dos segundos; los datos no disponibles se muestran como n/d.
 
@@ -27,13 +30,16 @@ Haz clic en los medidores de la barra de estado para abrir **System Monitor**. S
 | Recurso | Fuente | Notas |
 | --- | --- | --- |
 | CPU | <code>OperatingSystemMXBean</code> | Carga reciente del sistema; la primera lectura puede no estar disponible. |
-| RAM | <code>/proc/meminfo</code> | Calcula memoria usada a partir de <code>MemTotal</code> y <code>MemAvailable</code>. |
-| Red | <code>/proc/net/dev</code> | Agrega interfaces distintas de <code>lo</code>; muestra RX (descarga) y TX (subida). |
-| AMD | <code>/sys/class/drm/card*/device/</code> | Usa métricas del controlador <code>amdgpu</code>; también incluye GPU integrada AMD. |
+| RAM | Linux: <code>/proc/meminfo</code>; otros sistemas: <code>OperatingSystemMXBean</code> | Calcula memoria usada a partir de <code>MemTotal</code> y <code>MemAvailable</code> en Linux. |
+| Red | Linux: <code>/proc/net/dev</code> | Agrega interfaces distintas de <code>lo</code>; muestra RX (descarga) y TX (subida). macOS y Windows quedan como proveedores por implementar. |
+| AMD | Linux: <code>/sys/class/drm/card*/device/</code> | Usa métricas del controlador <code>amdgpu</code>; también incluye GPU integrada AMD. |
 | Intel | <code>intel_gpu_top</code> | Instala <code>intel-gpu-tools</code>; los contadores pueden depender de permisos del sistema. |
 | NVIDIA | <code>nvidia-smi</code> | Requiere el controlador NVIDIA y que <code>nvidia-smi</code> esté en el PATH. |
+| Ollama | <code>ollama list</code> | Comprueba el daemon local y enumera los modelos instalados; si el comando no está disponible, muestra el indicador como no instalado. |
 
 Si el proveedor de una GPU no puede leer el uso o la memoria, el dispositivo puede aparecer con sus métricas como n/d.
+
+Las fuentes dependientes del sistema se seleccionan mediante `PlatformMetricsProvider`; cada nueva implementación de macOS o Windows puede aportar red y GPU sin cambiar la vista. Las fuentes sin soporte se muestran como n/d.
 
 ## 🚀 Probar en un IDE
 
@@ -72,7 +78,27 @@ El plugin lee los porcentajes que Claude Code entrega a su status line y no acce
 }
 ~~~
 
-El puente guarda solo `rate_limits.five_hour` y `rate_limits.seven_day` en `~/.cache/system-monitor/claude-usage.json`. El anillo representa el uso de la ventana de 5 horas cuando está disponible, y el tooltip muestra uso y porcentaje restante para ambas ventanas. Claude puede tardar en enviar estos campos hasta completar una respuesta; mientras no haya datos, el medidor muestra `--`.
+El puente guarda solo `rate_limits.five_hour` y `rate_limits.seven_day` en `~/.cache/system-monitor/claude-usage.json`. El anillo muestra el porcentaje de uso de la ventana de 5 horas, o la semanal si la primera no está disponible; el tooltip muestra la cuota semanal restante y su hora de reinicio. Claude puede tardar en enviar estos campos hasta completar una respuesta; mientras no haya datos, el indicador queda gris.
+
+### Uso de Codex
+
+El plugin ejecuta `codex app-server --listen stdio://` en segundo plano y usa JSON-RPC para consultar la ventana semanal de la cuenta autenticada del CLI. No se conecta a la sesión abierta de Codex Desktop ni lee credenciales. La consulta se actualiza cada 60 segundos.
+
+### Uso de Antigravity CLI
+
+El plugin consulta `agy -p /usage --output-format json` cada cinco minutos; el comando consulta la cuota sin iniciar una conversación de agente. Requiere Antigravity CLI instalado y autenticado. Durante sesiones activas, el status line oficial también actualiza el caché. Si necesitas configurar ese respaldo en otra máquina, combina este bloque con los demás ajustes de `~/.gemini/antigravity-cli/settings.json`:
+
+~~~json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "/ruta/absoluta/system-monitor-plugin/scripts/antigravity-usage-statusline.py",
+    "stack_with_default": true
+  }
+}
+~~~
+
+El puente guarda solo los buckets de cuota, saldo restante y hora de reinicio en `~/.cache/system-monitor/antigravity-usage.json`; no conserva correo, sesión ni conversación. El status line configurado está documentado para Antigravity CLI; no hay hook equivalente documentado para la aplicación de escritorio. [Documentación del status line](https://antigravity.google/docs/cli/statusline/).
 
 ## 📦 Instalar el paquete
 

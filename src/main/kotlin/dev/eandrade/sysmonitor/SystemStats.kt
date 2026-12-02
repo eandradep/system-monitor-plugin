@@ -1,6 +1,8 @@
 package dev.eandrade.sysmonitor
 
 import com.sun.management.OperatingSystemMXBean
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 import java.io.File
 import java.lang.management.ManagementFactory
 import java.nio.file.Files
@@ -25,7 +27,77 @@ data class ClaudeUsageWindow(val usedPercent: Int, val resetsAt: Long?) {
     val remainingPercent: Int get() = 100 - usedPercent
 }
 
-data class ClaudeUsage(val fiveHour: ClaudeUsageWindow?, val sevenDay: ClaudeUsageWindow?)
+data class ClaudeUsage(val fiveHour: ClaudeUsageWindow?, val sevenDay: ClaudeUsageWindow?) {
+    val gaugeUsagePercent: Int? get() = fiveHour?.usedPercent ?: sevenDay?.usedPercent
+}
+
+data class CodexUsageWindow(val usedPercent: Int, val resetsAt: Long?, val windowDurationMinutes: Long?) {
+    val remainingPercent: Int get() = 100 - usedPercent
+}
+
+data class CodexUsage(val primary: CodexUsageWindow?, val secondary: CodexUsageWindow?) {
+    val dailyWindow: CodexUsageWindow?
+        get() = listOfNotNull(primary, secondary)
+            .filter { it.windowDurationMinutes != null && it.windowDurationMinutes in 1..1440 }
+            .minByOrNull { it.windowDurationMinutes!! }
+    val weeklyWindow: CodexUsageWindow?
+        get() = listOfNotNull(primary, secondary).firstOrNull { it.windowDurationMinutes == 10080L }
+    val gaugeUsagePercent: Int? get() = dailyWindow?.usedPercent ?: weeklyWindow?.usedPercent
+}
+
+data class AntigravityUsageBucket(
+    val id: String,
+    val remainingPercent: Int?,
+    val remainingAmount: Double?,
+    val resetsAt: Long?,
+)
+
+data class AntigravityUsage(val buckets: List<AntigravityUsageBucket>, val updatedAt: Long? = null) {
+    val dailyBuckets: List<AntigravityUsageBucket>
+        get() = buckets.filter { it.id.isDailyQuotaBucket() }
+    val weeklyBuckets: List<AntigravityUsageBucket>
+        get() = buckets.filter { it.id.isWeeklyQuotaBucket() }
+    val gaugeUsagePercent: Int?
+        get() = dailyBuckets.ifEmpty { weeklyBuckets }
+            .mapNotNull { it.remainingPercent?.let { remaining -> 100 - remaining } }
+            .maxOrNull()
+}
+
+data class OllamaStatus(
+    val installed: Boolean,
+    val serviceAvailable: Boolean,
+    val models: List<String>,
+)
+
+internal enum class UsageIndicator { CLAUDE, CODEX, ANTIGRAVITY, OLLAMA }
+internal data class UsageIndicatorBounds(val indicator: UsageIndicator, val start: Int, val endExclusive: Int)
+
+internal fun usageIndicatorAt(x: Int, bounds: List<UsageIndicatorBounds>): UsageIndicator? =
+    bounds.firstOrNull { x in it.start until it.endExclusive }?.indicator
+
+internal fun availableUsageIndicators(
+    claudeInstalled: Boolean,
+    codexInstalled: Boolean,
+    antigravityInstalled: Boolean,
+    ollamaInstalled: Boolean,
+): List<UsageIndicator> = buildList {
+    if (claudeInstalled) add(UsageIndicator.CLAUDE)
+    if (codexInstalled) add(UsageIndicator.CODEX)
+    if (antigravityInstalled) add(UsageIndicator.ANTIGRAVITY)
+    if (ollamaInstalled) add(UsageIndicator.OLLAMA)
+}
+
+private fun String.isWeeklyQuotaBucket(): Boolean {
+    val normalized = lowercase()
+    return normalized.contains("week") || normalized.contains("7-day") || normalized.contains("7 day") || normalized.contains("7d")
+}
+
+private fun String.isDailyQuotaBucket(): Boolean {
+    val normalized = lowercase()
+    return !isWeeklyQuotaBucket() && (normalized.contains("daily") || normalized.contains("day") || normalized.contains("24h") ||
+        normalized.contains("24-hour") || normalized.contains("24 hour") || normalized.contains("1-day") || normalized.contains("1 day")
+        )
+}
 
 data class MonitorSnapshot(
     val cpuPercent: Int,
@@ -33,17 +105,117 @@ data class MonitorSnapshot(
     val network: NetworkStats,
     val gpus: List<GpuStats>,
     val claudeUsage: ClaudeUsage? = null,
+    val codexUsage: CodexUsage? = null,
+    val antigravityUsage: AntigravityUsage? = null,
+    val ollamaStatus: OllamaStatus? = null,
+    val claudeInstalled: Boolean = false,
+    val codexInstalled: Boolean = false,
+    val antigravityInstalled: Boolean = false,
 )
 
-/** Linux system metrics. Unsupported or unavailable readings are reported as -1. */
+/** System metrics facade. Unsupported or unavailable readings are reported as -1. */
 object SystemStats {
     private val os = ManagementFactory.getOperatingSystemMXBean() as? OperatingSystemMXBean
+    private val platformMetrics = platformMetricsProvider(
+        System.getProperty("os.name"),
+        LinuxMetricsProvider(::linuxRam, ::linuxNetwork, ::linuxGpus),
+        PortableMetricsProvider(::physicalRam),
+    )
     private var previousNetworkCounters = emptyMap<String, NetworkCounters>()
     private var previousNetworkAtNanos = 0L
 
     private data class NetworkCounters(val received: Long, val transmitted: Long)
 
-    fun snapshot(): MonitorSnapshot = MonitorSnapshot(cpu(), ram(), network(), gpus(), claudeUsage())
+    fun snapshot(): MonitorSnapshot {
+        val claude = claudeUsage()
+        val codex = CodexUsageReader.current()
+        val antigravity = AntigravityUsageReader.current()
+        return MonitorSnapshot(
+            cpu(), ram(), platformMetrics.network(), platformMetrics.gpus(), claude,
+            codex, antigravity, OllamaStatusReader.current(),
+            claudeInstalled = claude != null || isExecutableAvailable("claude") ||
+                Files.isExecutable(Paths.get(System.getProperty("user.home"), ".local", "bin", "claude")) ||
+                isNvmExecutableAvailable("claude") ||
+                Files.isRegularFile(Paths.get(System.getProperty("user.home"), ".claude", "settings.json")),
+            codexInstalled = CodexUsageReader.isInstalled(),
+            antigravityInstalled = AntigravityUsageReader.isInstalled(),
+        )
+    }
+
+    private fun isExecutableAvailable(name: String): Boolean = System.getenv("PATH").orEmpty()
+        .split(System.getProperty("path.separator"))
+        .filter(String::isNotBlank)
+        .any { directory -> runCatching { Files.isExecutable(Paths.get(directory).resolve(name)) }.getOrDefault(false) }
+
+    private fun isNvmExecutableAvailable(name: String): Boolean = runCatching {
+        val root = Paths.get(System.getProperty("user.home"), ".nvm", "versions", "node")
+        if (!Files.isDirectory(root)) return@runCatching false
+        Files.list(root).use { versions -> versions.anyMatch { Files.isExecutable(it.resolve("bin").resolve(name)) } }
+    }.getOrDefault(false)
+
+    internal fun parseCodexUsage(json: String): CodexUsage? = runCatching {
+        val response = JsonParser.parseString(json).asJsonObject
+        val result = response.getAsJsonObject("result") ?: response
+        fun JsonObject.objectOrNull(name: String) = get(name)?.takeIf { it.isJsonObject }?.asJsonObject
+        val byLimit = result.objectOrNull("rateLimitsByLimitId")
+        val limits = byLimit?.objectOrNull("codex")
+            ?: byLimit?.entrySet()?.firstOrNull()?.value?.takeIf { it.isJsonObject }?.asJsonObject
+            ?: result.objectOrNull("rateLimits")
+            ?: return null
+
+        fun window(name: String): CodexUsageWindow? {
+            val value = limits.objectOrNull(name) ?: return null
+            val used = value.get("usedPercent")?.asInt?.coerceIn(0, 100) ?: return null
+            val reset = value.get("resetsAt")?.takeUnless { it.isJsonNull }?.asLong
+            val duration = value.get("windowDurationMins")?.takeUnless { it.isJsonNull }?.asLong
+            return CodexUsageWindow(used, reset, duration)
+        }
+
+        CodexUsage(window("primary"), window("secondary"))
+            .takeIf { it.primary != null || it.secondary != null }
+    }.getOrNull()
+
+    internal fun parseAntigravityUsage(json: String): AntigravityUsage? = runCatching {
+        val response = JsonParser.parseString(json).asJsonObject
+        val quota = response.get("quota")?.takeIf { it.isJsonObject }?.asJsonObject ?: return null
+        val buckets = quota.entrySet().mapNotNull { (id, element) ->
+            if (!element.isJsonObject) return@mapNotNull null
+            val values = element.asJsonObject
+            if (values.get("disabled")?.takeUnless { it.isJsonNull }?.asBoolean == true) return@mapNotNull null
+            val fraction = values.get("remaining_fraction")
+                ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }
+                ?.asDouble?.coerceIn(0.0, 1.0)
+            val amount = values.get("remaining_amount")
+                ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }
+                ?.asDouble?.coerceAtLeast(0.0)
+            if (fraction == null && amount == null) return@mapNotNull null
+            val reset = values.get("reset_time")?.takeUnless { it.isJsonNull }?.let { value ->
+                if (value.isJsonPrimitive && value.asJsonPrimitive.isNumber) value.asLong
+                else runCatching { Instant.parse(value.asString).epochSecond }.getOrNull()
+            }
+            AntigravityUsageBucket(id, fraction?.let { (it * 100).toInt() }, amount, reset)
+        }
+        val updatedAt = response.get("updated_at")?.takeUnless { it.isJsonNull }?.asLong
+        AntigravityUsage(buckets, updatedAt).takeIf { it.buckets.isNotEmpty() }
+    }.getOrNull()
+
+    internal fun parseAntigravityUsageReport(report: String): AntigravityUsage? {
+        val buckets = report.lineSequence().mapNotNull { line ->
+            val fields = line.split('\t').map(String::trim)
+            if (fields.size < 3 || fields.first().isBlank()) return@mapNotNull null
+            val remaining = Regex("([0-9]+(?:\\.[0-9]+)?)\\s*%")
+                .find(line)?.groupValues?.get(1)?.toDoubleOrNull()?.toInt()?.coerceIn(0, 100)
+                ?: return@mapNotNull null
+            val reset = fields.firstNotNullOfOrNull { field ->
+                runCatching { Instant.parse(field).epochSecond }.getOrNull()
+            }
+            val period = fields.drop(1).firstOrNull {
+                it.contains("limit", ignoreCase = true) || it.contains("quota", ignoreCase = true)
+            } ?: "quota"
+            AntigravityUsageBucket("${fields.first()} · $period", remaining, null, reset)
+        }.toList()
+        return AntigravityUsage(buckets, Instant.now().epochSecond).takeIf { it.buckets.isNotEmpty() }
+    }
 
     internal fun parseClaudeUsage(json: String): ClaudeUsage? {
         fun window(name: String): ClaudeUsageWindow? {
@@ -71,9 +243,20 @@ object SystemStats {
         }
     }
 
+    internal fun antigravityUsageFromCache(): AntigravityUsage? {
+        val path = Paths.get(System.getProperty("user.home"), ".cache", "system-monitor", "antigravity-usage.json")
+        return try {
+            if (!Files.isRegularFile(path)) null else parseAntigravityUsage(Files.readString(path))
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun cpu(): Int = os?.cpuLoad?.takeIf { it >= 0 }?.let { (it * 100).toInt().coerceIn(0, 100) } ?: -1
 
-    fun ram(): Int {
+    fun ram(): Int = platformMetrics.ramPercent()
+
+    private fun linuxRam(): Int {
         return try {
             val values = File("/proc/meminfo").readLines().mapNotNull { line ->
                 val parts = line.split(Regex(":\\s*"), limit = 2)
@@ -91,7 +274,7 @@ object SystemStats {
     }
 
     @Synchronized
-    private fun network(): NetworkStats {
+    private fun linuxNetwork(): NetworkStats {
         val current = try {
             File("/proc/net/dev").readLines().drop(2).mapNotNull { line ->
                 val parts = line.split(":", limit = 2)
@@ -123,7 +306,7 @@ object SystemStats {
         return NetworkStats((receivedDelta / seconds).toLong(), (transmittedDelta / seconds).toLong())
     }
 
-    private fun gpus(): List<GpuStats> = amdGpus() + intelGpus() + nvidiaGpus()
+    private fun linuxGpus(): List<GpuStats> = amdGpus() + intelGpus() + nvidiaGpus()
 
     internal fun amdGpus(drmRoot: Path = Paths.get("/sys/class/drm")): List<GpuStats> {
         if (!Files.isDirectory(drmRoot)) return emptyList()
@@ -203,6 +386,11 @@ object SystemStats {
             .maxOrNull()
             ?.toInt()
             ?.coerceIn(0, 100)
+
+    internal fun parseOllamaModels(output: String): List<String> = output.lineSequence()
+        .drop(1)
+        .mapNotNull { line -> line.trim().takeIf(String::isNotEmpty)?.split(Regex("\\s+"))?.firstOrNull() }
+        .toList()
 
     private fun readIntelGpuUtilization(cardName: String): Int {
         return try {
