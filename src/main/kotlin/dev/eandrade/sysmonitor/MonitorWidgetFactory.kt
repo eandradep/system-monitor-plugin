@@ -14,11 +14,9 @@ import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.ui.content.ContentFactory
 import com.intellij.util.concurrency.AppExecutorUtil
 import java.awt.BasicStroke
-import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Cursor
 import java.awt.Dimension
-import java.awt.FlowLayout
 import java.awt.Font
 import java.awt.Graphics
 import java.awt.Graphics2D
@@ -32,13 +30,7 @@ import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
-import javax.swing.BorderFactory
-import javax.swing.Box
-import javax.swing.BoxLayout
 import javax.swing.JComponent
-import javax.swing.JLabel
-import javax.swing.JPanel
-import javax.swing.SwingConstants
 
 class MonitorWidgetFactory : StatusBarWidgetFactory {
     override fun getId() = "SystemMonitorGauges"
@@ -69,7 +61,11 @@ private class MonitorWidget(private val project: Project) : CustomStatusBarWidge
         subscription = MonitorDataFeed.subscribe(panel::update)
         panel.addMouseListener(object : java.awt.event.MouseAdapter() {
             override fun mouseClicked(event: java.awt.event.MouseEvent) {
-                ToolWindowManager.getInstance(project).getToolWindow("System Monitor")?.show(null)
+                val window = ToolWindowManager.getInstance(project).getToolWindow("System Monitor") ?: return
+                val ai = panel.isAiIndicator(event.x)
+                window.show {
+                    (window.contentManager.selectedContent?.component as? MonitorDashboardPanel)?.selectAi(ai)
+                }
             }
         })
     }
@@ -79,7 +75,7 @@ private class MonitorWidget(private val project: Project) : CustomStatusBarWidge
     }
 }
 
-private object MonitorDataFeed {
+internal object MonitorDataFeed {
     private val listeners = CopyOnWriteArrayList<(MonitorSnapshot) -> Unit>()
     private var task: ScheduledFuture<*>? = null
 
@@ -117,6 +113,7 @@ private object MonitorDataFeed {
 private class StatusSummaryPanel : JComponent() {
     private var labels = listOf("CPU", "RAM")
     private var values = intArrayOf(-1, -1)
+    private var readings: MonitorSnapshot? = null
     private var currentClaudeUsage: ClaudeUsage? = null
     private var currentCodexUsage: CodexUsage? = null
     private var currentAntigravityUsage: AntigravityUsage? = null
@@ -163,6 +160,7 @@ private class StatusSummaryPanel : JComponent() {
     }
 
     fun update(snapshot: MonitorSnapshot) {
+        readings = snapshot
         val previousIndicators = visibleUsageIndicators()
         currentClaudeUsage = snapshot.claudeUsage
         currentCodexUsage = snapshot.codexUsage
@@ -188,7 +186,14 @@ private class StatusSummaryPanel : JComponent() {
         repaint()
     }
 
+    fun isAiIndicator(x: Int) = usageIndicatorAt(x, usageIndicatorBounds()) != null
+
     override fun getToolTipText(event: MouseEvent): String? {
+        val x = event.x - 4
+        if (x >= 0 && x % (gaugeSize + gap) < gaugeSize) {
+            val index = x / (gaugeSize + gap)
+            if (index in labels.indices) return readings?.let { resourceTooltip(it, index) }
+        }
         return when (usageIndicatorAt(event.x, usageIndicatorBounds()) ?: return null) {
             UsageIndicator.CLAUDE -> claudeTooltip()
             UsageIndicator.CODEX -> codexTooltip()
@@ -198,27 +203,37 @@ private class StatusSummaryPanel : JComponent() {
     }
 
     private fun claudeTooltip(): String = currentClaudeUsage?.sevenDay?.let {
-        "Claude 7 días: queda ${it.remainingPercent}%; reinicia ${formatResetAt(it.resetsAt)}"
-    } ?: "Claude: cuota semanal no disponible"
+        quotaTooltip("Claude", "${it.remainingPercent}%", it.resetsAt)
+    } ?: missingQuota("Claude")
 
     private fun codexTooltip(): String = currentCodexUsage?.weeklyWindow?.let {
-        "Codex 7 días: queda ${it.remainingPercent}%; reinicia ${formatResetAt(it.resetsAt)}"
-    } ?: "Codex: cuota semanal no disponible"
+        quotaTooltip("Codex", "${it.remainingPercent}%", it.resetsAt)
+    } ?: missingQuota("Codex")
 
-    private fun antigravityTooltip(): String = currentAntigravityUsage?.weeklyBuckets.orEmpty().takeIf { it.isNotEmpty() }?.joinToString("  |  ") { bucket ->
+    private fun antigravityTooltip(): String = currentAntigravityUsage?.weeklyBuckets.orEmpty()
+        .takeIf { it.isNotEmpty() }?.joinToString("  |  ") { bucket ->
             val remaining = bucket.remainingPercent?.let { "$it%" }
-                ?: bucket.remainingAmount?.let { "$it unidades" }
-                ?: "n/d"
-            "Antigravity ${bucket.id}: queda $remaining; reinicia ${formatResetAt(bucket.resetsAt)}"
-        } ?: "Antigravity: cuota semanal no disponible"
+                ?: bucket.remainingAmount?.let { tr("$it units", "$it unidades") }
+                ?: tr("n/a", "n/d")
+            quotaTooltip("Antigravity ${bucket.id}", remaining, bucket.resetsAt)
+        } ?: missingQuota("Antigravity")
+
+    private fun missingQuota(name: String) = tr("$name · Weekly quota unavailable", "$name · Cuota semanal no disponible")
+
+    private fun quotaTooltip(name: String, remaining: String, reset: Long?): String {
+        val quota = tr("$name · 7 days · $remaining left", "$name · 7 días · $remaining disponible")
+        if (reset == null) return quota
+        val date = formatResetAt(reset)
+        return quota + tr(" · Resets $date", " · Reinicio $date")
+    }
 
     private fun ollamaTooltip(): String = when (val status = currentOllamaStatus) {
-        null -> "Ollama: comprobando disponibilidad"
+        null -> tr("Ollama · Checking availability", "Ollama · Comprobando disponibilidad")
         else -> when {
-            !status.installed -> "Ollama: no instalado"
-            !status.serviceAvailable -> "Ollama: servicio no disponible"
-            status.models.isEmpty() -> "Ollama: sin modelos instalados"
-            else -> "Ollama (${status.models.size}): ${status.models.joinToString(", ")}"
+            !status.installed -> tr("Ollama · Not installed", "Ollama · No instalado")
+            !status.serviceAvailable -> tr("Ollama · Service unavailable", "Ollama · Servicio no disponible")
+            status.models.isEmpty() -> tr("Ollama · No models installed", "Ollama · Sin modelos instalados")
+            else -> "Ollama (${status.models.size}) · ${status.models.joinToString(", ")}"
         }
     }
 
@@ -421,249 +436,36 @@ private class StatusSummaryPanel : JComponent() {
     }
 }
 
-private class MonitorDashboardPanel : JPanel(BorderLayout(0, 12)), Disposable {
-    private val cpuCard = GaugeCard("CPU")
-    private val ramCard = GaugeCard("Memoria")
-    private val networkCard = NetworkCard()
-    private val gpuCards = linkedMapOf<String, GaugeCard>()
-    private val gpuContainer = JPanel(FlowLayout(FlowLayout.LEFT, 12, 8))
-    private val body = JPanel()
-    private val gpuSection = JPanel()
-    private var subscription: Disposable? = null
-
-    init {
-        border = BorderFactory.createEmptyBorder(14, 16, 16, 16)
-        val heading = JLabel("Uso de recursos")
-        heading.font = heading.font.deriveFont(Font.BOLD, 16f)
-        add(heading, BorderLayout.NORTH)
-
-        val metrics = JPanel(FlowLayout(FlowLayout.LEFT, 12, 8))
-        metrics.add(cpuCard)
-        metrics.add(ramCard)
-        metrics.add(networkCard)
-
-        gpuContainer.alignmentX = LEFT_ALIGNMENT
-        val gpuHeading = JLabel("GPU")
-        gpuHeading.font = gpuHeading.font.deriveFont(Font.BOLD, 13f)
-        gpuSection.layout = BoxLayout(gpuSection, BoxLayout.Y_AXIS)
-        gpuSection.border = BorderFactory.createEmptyBorder(14, 0, 0, 0)
-        gpuSection.alignmentX = LEFT_ALIGNMENT
-        gpuHeading.alignmentX = LEFT_ALIGNMENT
-        gpuSection.add(gpuHeading)
-        gpuSection.add(Box.createVerticalStrut(4))
-        gpuSection.add(gpuContainer)
-        gpuSection.isVisible = false
-
-        body.layout = BoxLayout(body, BoxLayout.Y_AXIS)
-        metrics.alignmentX = LEFT_ALIGNMENT
-        body.add(metrics)
-        body.add(gpuSection)
-        add(body, BorderLayout.CENTER)
-    }
-
-    fun start() {
-        subscription = MonitorDataFeed.subscribe(::updateSnapshot)
-    }
-
-    private fun updateSnapshot(snapshot: MonitorSnapshot) {
-        cpuCard.update(snapshot.cpuPercent, "Uso total del procesador")
-        ramCard.update(snapshot.ramPercent, "Memoria física en uso")
-        networkCard.update(snapshot.network)
-
-        val hasGpu = snapshot.gpus.isNotEmpty()
-        if (gpuSection.isVisible != hasGpu) {
-            gpuSection.isVisible = hasGpu
-            body.revalidate()
-            body.repaint()
-        }
-        val currentIds = snapshot.gpus.map { it.id }.toSet()
-        if (currentIds != gpuCards.keys) {
-            gpuCards.clear()
-            gpuContainer.removeAll()
-            snapshot.gpus.forEach { gpu ->
-                val vendor = when {
-                    gpu.id.startsWith("amd-") -> "AMD "
-                    gpu.id.startsWith("intel-") -> "Intel "
-                    else -> "NVIDIA "
-                }
-                val card = GaugeCard(vendor + gpu.index)
-                gpuCards[gpu.id] = card
-                gpuContainer.add(card)
-            }
-            gpuContainer.revalidate()
-        }
-        snapshot.gpus.forEach { gpu ->
-            val memory = if (gpu.memoryUsedMiB >= 0 && gpu.memoryTotalMiB > 0) {
-                String.format(Locale.ROOT, "%.1f / %.1f GiB", gpu.memoryUsedMiB / 1024.0, gpu.memoryTotalMiB / 1024.0)
-            } else {
-                "VRAM n/d"
-            }
-            gpuCards[gpu.id]?.update(gpu.utilizationPercent, gpu.name + " · " + memory)
-        }
-    }
-
-    override fun dispose() {
-        subscription?.dispose()
-        subscription = null
-    }
-}
-
-private class GaugeCard(title: String) : JPanel(BorderLayout(4, 4)) {
-    private val dial = GaugeDial()
-    private val details = JLabel("Esperando datos…", SwingConstants.CENTER)
-
-    init {
-        border = BorderFactory.createCompoundBorder(
-            BorderFactory.createLineBorder(Color(128, 128, 128, 90)),
-            BorderFactory.createEmptyBorder(8, 10, 8, 10),
-        )
-        preferredSize = Dimension(154, 156)
-        add(JLabel(title, SwingConstants.CENTER), BorderLayout.NORTH)
-        add(dial, BorderLayout.CENTER)
-        details.font = details.font.deriveFont(10f)
-        add(details, BorderLayout.SOUTH)
-    }
-
-    fun update(value: Int, description: String) {
-        dial.value = value
-        details.text = description
-        repaint()
-    }
-}
-
-private class NetworkCard : JPanel(BorderLayout(4, 8)) {
-    private val graph = NetworkHistoryGraph()
-    private val download = JLabel("↓ 0 B/s")
-    private val upload = JLabel("↑ 0 B/s")
-
-    init {
-        border = BorderFactory.createCompoundBorder(
-            BorderFactory.createLineBorder(Color(128, 128, 128, 90)),
-            BorderFactory.createEmptyBorder(8, 12, 8, 12),
-        )
-        preferredSize = Dimension(260, 164)
-        add(JLabel("Red", SwingConstants.CENTER), BorderLayout.NORTH)
-        add(graph, BorderLayout.CENTER)
-        val rates = JPanel(FlowLayout(FlowLayout.LEFT, 14, 0))
-        download.foreground = Color(0x29, 0x79, 0xFF)
-        upload.foreground = Color(0xF5, 0x9E, 0x0B)
-        rates.add(download)
-        rates.add(upload)
-        add(rates, BorderLayout.SOUTH)
-    }
-
-    fun update(network: NetworkStats) {
-        download.text = "↓  " + formatRate(network.receivedBytesPerSecond)
-        upload.text = "↑  " + formatRate(network.transmittedBytesPerSecond)
-        graph.addSample(network)
-    }
-}
-
-private class NetworkHistoryGraph : JComponent() {
-    private val history = java.util.ArrayDeque<NetworkStats>()
-
-    init {
-        preferredSize = Dimension(220, 92)
-        minimumSize = Dimension(140, 72)
-    }
-
-    fun addSample(network: NetworkStats) {
-        history.addLast(network)
-        while (history.size > 30) history.removeFirst()
-        repaint()
-    }
-
-    override fun paintComponent(graphics: Graphics) {
-        val g = graphics.create() as Graphics2D
-        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-        val left = 6f
-        val top = 6f
-        val plotWidth = (width - 12).coerceAtLeast(1).toFloat()
-        val plotHeight = (height - 12).coerceAtLeast(1).toFloat()
-        g.stroke = BasicStroke(1f)
-        g.color = Color(128, 128, 128, 55)
-        for (line in 0..2) {
-            val y = top + plotHeight * line / 2f
-            g.drawLine(left.toInt(), y.toInt(), (left + plotWidth).toInt(), y.toInt())
-        }
-        if (history.size >= 2) {
-            val samples = history.toList()
-            val maximum = samples.maxOf { maxOf(it.receivedBytesPerSecond, it.transmittedBytesPerSecond) }
-                .coerceAtLeast(1L)
-            drawSeries(g, samples.map { it.receivedBytesPerSecond }, maximum, Color(0x29, 0x79, 0xFF), left, top, plotWidth, plotHeight)
-            drawSeries(g, samples.map { it.transmittedBytesPerSecond }, maximum, Color(0xF5, 0x9E, 0x0B), left, top, plotWidth, plotHeight)
-        }
-        g.dispose()
-    }
-
-    private fun drawSeries(
-        graphics: Graphics2D,
-        values: List<Long>,
-        maximum: Long,
-        color: Color,
-        left: Float,
-        top: Float,
-        plotWidth: Float,
-        plotHeight: Float,
-    ) {
-        val path = java.awt.geom.Path2D.Float()
-        values.forEachIndexed { index, value ->
-            val x = left + plotWidth * index / (values.size - 1)
-            val y = top + plotHeight - plotHeight * value.toFloat() / maximum
-            if (index == 0) path.moveTo(x.toDouble(), y.toDouble()) else path.lineTo(x.toDouble(), y.toDouble())
-        }
-        graphics.color = color
-        graphics.stroke = BasicStroke(2f)
-        graphics.draw(path)
-    }
-}
-
-private class GaugeDial : JComponent() {
-    var value: Int = -1
-
-    init {
-        preferredSize = Dimension(96, 96)
-        minimumSize = Dimension(72, 72)
-    }
-
-    override fun paintComponent(graphics: Graphics) {
-        val g = graphics.create() as Graphics2D
-        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-        val diameter = minOf(width, height) - 16
-        val x = (width - diameter) / 2f
-        val y = (height - diameter) / 2f
-        g.stroke = BasicStroke(7f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
-        g.color = Color(128, 128, 128, 55)
-        g.draw(Arc2D.Float(x, y, diameter.toFloat(), diameter.toFloat(), 0f, 360f, Arc2D.OPEN))
-        g.color = gaugeColor(value)
-        if (value >= 0) {
-            g.draw(Arc2D.Float(x, y, diameter.toFloat(), diameter.toFloat(), 90f, -360f * value.coerceIn(0, 100) / 100f, Arc2D.OPEN))
-        }
-        g.font = (font ?: Font(Font.SANS_SERIF, Font.PLAIN, 16)).deriveFont(Font.BOLD, 16f)
-        val text = formatPercent(value)
-        val metrics = g.fontMetrics
-        g.color = foreground ?: Color.GRAY
-        g.drawString(text, (width - metrics.stringWidth(text)) / 2f, height / 2f + metrics.ascent / 3f)
-        g.dispose()
-    }
-}
-
-private fun gaugeColor(value: Int): Color = when {
+internal fun gaugeColor(value: Int): Color = when {
     value < 0 -> Color.GRAY
     value < 60 -> Color(0x4C, 0xAF, 0x50)
     value < 85 -> Color(0xFF, 0xB3, 0x00)
     else -> Color(0xE5, 0x39, 0x35)
 }
 
-private fun formatResetAt(epochSeconds: Long?): String = epochSeconds?.let {
-    Instant.ofEpochSecond(it).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("dd/MM HH:mm", Locale.getDefault()))
-} ?: "n/d"
+internal fun formatResetAt(epochSeconds: Long?): String = epochSeconds?.let {
+    val format = DateTimeFormatter.ofPattern(tr("MMM d HH:mm", "dd/MM HH:mm"), Locale.ENGLISH)
+    Instant.ofEpochSecond(it).atZone(ZoneId.systemDefault()).format(format)
+} ?: tr("n/a", "n/d")
 
-private fun formatPercent(value: Int): String = if (value < 0) "n/d" else "$value%"
+internal fun formatPercent(value: Int): String = if (value < 0) tr("n/a", "n/d") else "$value%"
 
-private fun formatRate(bytesPerSecond: Long): String = when {
-    bytesPerSecond < 0 -> "n/d"
+internal fun formatRate(bytesPerSecond: Long): String = when {
+    bytesPerSecond < 0 -> tr("n/a", "n/d")
     bytesPerSecond < 1024 -> "$bytesPerSecond B/s"
     bytesPerSecond < 1024 * 1024 -> String.format(Locale.ROOT, "%.1f KiB/s", bytesPerSecond / 1024.0)
     else -> String.format(Locale.ROOT, "%.1f MiB/s", bytesPerSecond / (1024.0 * 1024.0))
+}
+
+internal fun resourceTooltip(snapshot: MonitorSnapshot, index: Int): String? {
+    if (index == 1) return "RAM · ${formatPercent(snapshot.ramPercent)}"
+    val gpu = snapshot.gpus.getOrNull(index - 2)
+    if (index != 0 && gpu == null) return null
+    val cooling = gpu?.cooling ?: snapshot.cpuCooling
+    return listOfNotNull(
+        gpu?.name ?: "CPU",
+        formatPercent(gpu?.utilizationPercent ?: snapshot.cpuPercent),
+        cooling.temperatureC?.let { String.format(Locale.ROOT, "%.1f °C", it) },
+        cooling.rpm?.let { "$it RPM" } ?: cooling.fanPercent?.let { tr("Fan $it%", "Ventilador $it%") },
+    ).joinToString(" · ")
 }

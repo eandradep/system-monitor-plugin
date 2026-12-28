@@ -5,6 +5,8 @@ internal interface PlatformMetricsProvider {
     fun ramPercent(): Int
     fun network(): NetworkStats
     fun gpus(): List<GpuStats>
+    fun processorSensors(): Cooling = Cooling()
+    fun motherboardFans(): Map<String, Int> = emptyMap()
 }
 
 /** Linux's procfs, sysfs and driver-backed readings, kept behind the platform boundary. */
@@ -13,6 +15,8 @@ internal class LinuxMetricsProvider(
     private val networkReader: () -> NetworkStats,
     private val gpuReader: () -> List<GpuStats>,
 ) : PlatformMetricsProvider {
+    override fun processorSensors() = cpuCooling()
+    override fun motherboardFans() = boardFans()
     override fun ramPercent() = ramReader()
     override fun network() = networkReader()
     override fun gpus() = gpuReader()
@@ -29,7 +33,11 @@ internal class NativeMetricsProvider(
     private val ramReader: () -> Int,
     private val networkReader: () -> NetworkStats,
     private val gpuReader: () -> List<GpuStats>,
+    private val fansReader: () -> Map<String, Int> = { emptyMap() },
+    private val coolingReader: () -> Cooling = { Cooling() },
 ) : PlatformMetricsProvider {
+    override fun motherboardFans() = fansReader()
+    override fun processorSensors() = coolingReader()
     override fun ramPercent() = ramReader()
     override fun network() = networkReader()
     override fun gpus() = gpuReader()

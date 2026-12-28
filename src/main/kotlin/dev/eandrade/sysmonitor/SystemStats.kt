@@ -20,6 +20,7 @@ data class GpuStats(
     val utilizationPercent: Int,
     val memoryUsedMiB: Long,
     val memoryTotalMiB: Long,
+    val cooling: Cooling = Cooling(),
 )
 
 data class NetworkStats(val receivedBytesPerSecond: Long, val transmittedBytesPerSecond: Long)
@@ -68,6 +69,7 @@ data class OllamaStatus(
     val installed: Boolean,
     val serviceAvailable: Boolean,
     val models: List<String>,
+    val details: Map<String, OllamaModelDetails> = emptyMap(),
 )
 
 internal enum class UsageIndicator { CLAUDE, CODEX, ANTIGRAVITY, OLLAMA }
@@ -112,17 +114,21 @@ data class MonitorSnapshot(
     val claudeInstalled: Boolean = false,
     val codexInstalled: Boolean = false,
     val antigravityInstalled: Boolean = false,
+    val cpuCooling: Cooling = Cooling(),
+    val boardFans: Map<String, Int> = emptyMap(),
+    val machine: MachineInfo? = null,
 )
 
 /** System metrics facade. Unsupported or unavailable readings are reported as -1. */
 object SystemStats {
     private val os = ManagementFactory.getOperatingSystemMXBean() as? OperatingSystemMXBean
+    private val machine by lazy { runCatching { readMachineInfo() }.getOrNull() }
     private val platformMetrics = platformMetricsProvider(
         System.getProperty("os.name"),
         LinuxMetricsProvider(::linuxRam, ::linuxNetwork, ::linuxGpus),
         PortableMetricsProvider(::physicalRam),
-        NativeMetricsProvider(::physicalRam, ::windowsNetwork, ::nvidiaGpus),
-        NativeMetricsProvider(::physicalRam, ::macosNetwork, ::nvidiaGpus),
+        NativeMetricsProvider(::physicalRam, ::windowsNetwork, ::nvidiaGpus, ::windowsBoardFans, ::windowsCpuCooling),
+        NativeMetricsProvider(::physicalRam, ::macosNetwork, ::macGpus, ::macBoardFans, ::macCpuCooling),
     )
     private var previousNetworkCounters = emptyMap<String, NetworkCounters>()
     private var previousNetworkAtNanos = 0L
@@ -138,6 +144,14 @@ object SystemStats {
         ) ?: return NetworkStats(-1, -1)
         val counters = parseWindowsNetworkCounters(output)
         return networkRate("windows", counters)
+    }
+
+    private fun macGpus(): List<GpuStats> {
+        val nvidia = nvidiaGpus()
+        if (nvidia.isNotEmpty()) return nvidia
+        val sensor = macGpuCooling()
+        if (sensor.temperatureC == null) return emptyList()
+        return listOf(GpuStats("mac-smc", 0, "GPU · SMC", -1, -1, -1, sensor))
     }
 
     private fun macosNetwork(): NetworkStats {
@@ -211,6 +225,9 @@ object SystemStats {
                 Files.isRegularFile(Paths.get(System.getProperty("user.home"), ".claude", "settings.json")),
             codexInstalled = CodexUsageReader.isInstalled(),
             antigravityInstalled = AntigravityUsageReader.isInstalled(),
+            cpuCooling = platformMetrics.processorSensors(),
+            boardFans = platformMetrics.motherboardFans(),
+            machine = machine,
         )
     }
 
@@ -402,6 +419,7 @@ object SystemStats {
                             id = "amd-card" + index,
                             index = index,
                             name = name,
+                            cooling = gpuCooling(device),
                             utilizationPercent = readSysfs(device.resolve("gpu_busy_percent"))
                                 ?.toIntOrNull()?.coerceIn(0, 100) ?: -1,
                             memoryUsedMiB = readSysfs(device.resolve("mem_info_vram_used"))
@@ -437,6 +455,7 @@ object SystemStats {
                             id = "intel-card" + index,
                             index = index,
                             name = name,
+                            cooling = gpuCooling(device),
                             utilizationPercent = readIntelGpuUtilization(card.fileName.toString()),
                             memoryUsedMiB = readSysfs(device.resolve("mem_info_vram_used"))
                                 ?.toLongOrNull()?.div(1024 * 1024) ?: -1,
@@ -485,37 +504,30 @@ object SystemStats {
         }
     }
 
-    internal fun nvidiaGpus(): List<GpuStats> {
-        return try {
-            val process = ProcessBuilder(
-                "nvidia-smi",
-                "--query-gpu=index,name,utilization.gpu,memory.used,memory.total",
-                "--format=csv,noheader,nounits",
-            ).redirectErrorStream(true).start()
-            if (!process.waitFor(2, TimeUnit.SECONDS)) {
-                process.destroyForcibly()
-                return emptyList()
-            }
-            if (process.exitValue() != 0) return emptyList()
-            process.inputStream.bufferedReader().useLines { lines ->
-                lines.mapNotNull { line ->
-                    val fields = line.split(",", limit = 5).map(String::trim)
-                    if (fields.size != 5) return@mapNotNull null
-                    val index = fields[0].toIntOrNull() ?: return@mapNotNull null
-                    GpuStats(
-                        id = "nvidia-" + index,
-                        index = index,
-                        name = fields[1],
-                        utilizationPercent = fields[2].toIntOrNull()?.coerceIn(0, 100) ?: -1,
-                        memoryUsedMiB = fields[3].toLongOrNull() ?: -1,
-                        memoryTotalMiB = fields[4].toLongOrNull() ?: -1,
-                    )
-                }.toList()
-            }
-        } catch (_: Exception) {
-            emptyList()
-        }
-    }
+    internal fun nvidiaGpus(): List<GpuStats> = runCommand(
+        "nvidia-smi",
+        "--query-gpu=index,utilization.gpu,memory.used,memory.total,temperature.gpu,fan.speed,name",
+        "--format=csv,noheader,nounits",
+    )?.let(::parseNvidiaGpus).orEmpty()
+
+    internal fun parseNvidiaGpus(output: String): List<GpuStats> = output.lineSequence().mapNotNull { line ->
+        // Keep the name last so embedded commas do not shift sensor readings.
+        val fields = line.split(',', limit = 7).map(String::trim)
+        if (fields.size != 7) return@mapNotNull null
+        val index = fields[0].toIntOrNull()?.takeIf { it >= 0 } ?: return@mapNotNull null
+        GpuStats(
+            id = "nvidia-$index",
+            index = index,
+            name = fields[6].removeSurrounding("\"").ifBlank { "NVIDIA GPU $index" },
+            utilizationPercent = fields[1].toIntOrNull()?.takeIf { it in 0..100 } ?: -1,
+            memoryUsedMiB = fields[2].toLongOrNull()?.takeIf { it >= 0 } ?: -1,
+            memoryTotalMiB = fields[3].toLongOrNull()?.takeIf { it > 0 } ?: -1,
+            cooling = Cooling(
+                temperatureC = fields[4].toDoubleOrNull()?.takeIf { it in -40.0..150.0 },
+                fanPercent = fields[5].toIntOrNull()?.takeIf { it >= 0 },
+            ),
+        )
+    }.toList()
 
     private fun readSysfs(path: Path): String? =
         try {
