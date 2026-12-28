@@ -25,9 +25,25 @@ internal class PortableMetricsProvider(private val ramReader: () -> Int) : Platf
     override fun gpus() = emptyList<GpuStats>()
 }
 
+internal class NativeMetricsProvider(
+    private val ramReader: () -> Int,
+    private val networkReader: () -> NetworkStats,
+    private val gpuReader: () -> List<GpuStats>,
+) : PlatformMetricsProvider {
+    override fun ramPercent() = ramReader()
+    override fun network() = networkReader()
+    override fun gpus() = gpuReader()
+}
+
 internal fun platformMetricsProvider(
     osName: String,
     linux: PlatformMetricsProvider,
     portable: PlatformMetricsProvider,
-): PlatformMetricsProvider =
-    if (osName.contains("linux", ignoreCase = true)) linux else portable
+    windows: PlatformMetricsProvider = portable,
+    macos: PlatformMetricsProvider = portable,
+): PlatformMetricsProvider = when {
+    osName.contains("linux", ignoreCase = true) -> linux
+    osName.contains("windows", ignoreCase = true) -> windows
+    osName.contains("mac", ignoreCase = true) || osName.contains("darwin", ignoreCase = true) -> macos
+    else -> portable
+}

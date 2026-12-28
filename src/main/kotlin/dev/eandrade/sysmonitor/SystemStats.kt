@@ -8,6 +8,7 @@ import java.lang.management.ManagementFactory
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
+import java.util.concurrent.ConcurrentHashMap
 import java.time.Instant
 import java.util.concurrent.TimeUnit
 import kotlin.streams.asSequence
@@ -120,11 +121,82 @@ object SystemStats {
         System.getProperty("os.name"),
         LinuxMetricsProvider(::linuxRam, ::linuxNetwork, ::linuxGpus),
         PortableMetricsProvider(::physicalRam),
+        NativeMetricsProvider(::physicalRam, ::windowsNetwork, ::nvidiaGpus),
+        NativeMetricsProvider(::physicalRam, ::macosNetwork, ::nvidiaGpus),
     )
     private var previousNetworkCounters = emptyMap<String, NetworkCounters>()
     private var previousNetworkAtNanos = 0L
 
-    private data class NetworkCounters(val received: Long, val transmitted: Long)
+    internal data class NetworkCounters(val received: Long, val transmitted: Long)
+    private val nativeNetworkCounters = ConcurrentHashMap<String, Map<String, NetworkCounters>>()
+    private val nativeNetworkAt = ConcurrentHashMap<String, Long>()
+
+    private fun windowsNetwork(): NetworkStats {
+        val output = runCommand(
+            "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+            "Get-NetAdapterStatistics | Select-Object Name,ReceivedBytes,SentBytes | ConvertTo-Json -Compress",
+        ) ?: return NetworkStats(-1, -1)
+        val counters = parseWindowsNetworkCounters(output)
+        return networkRate("windows", counters)
+    }
+
+    private fun macosNetwork(): NetworkStats {
+        val output = runCommand("/usr/sbin/netstat", "-ibn") ?: return NetworkStats(-1, -1)
+        return networkRate("macos", parseMacosNetworkCounters(output))
+    }
+
+    internal fun parseWindowsNetworkCounters(json: String): Map<String, NetworkCounters> = runCatching {
+        val root = JsonParser.parseString(json)
+        val rows = if (root.isJsonArray) root.asJsonArray else listOf(root)
+        rows.mapNotNull { element ->
+            if (!element.isJsonObject) return@mapNotNull null
+            val row = element.asJsonObject
+            val name = row.get("Name")?.asString ?: return@mapNotNull null
+            val received = row.get("ReceivedBytes")?.asLong ?: return@mapNotNull null
+            val sent = row.get("SentBytes")?.asLong ?: return@mapNotNull null
+            name to NetworkCounters(received, sent)
+        }.toMap()
+    }.getOrDefault(emptyMap())
+
+    internal fun parseMacosNetworkCounters(output: String): Map<String, NetworkCounters> {
+        val lines = output.lineSequence().filter(String::isNotBlank).toList()
+        val header = lines.firstOrNull()?.trim()?.split(Regex("\\s+")) ?: return emptyMap()
+        val nameIndex = header.indexOf("Name")
+        val inputIndex = header.indexOf("Ibytes")
+        val outputIndex = header.indexOf("Obytes")
+        if (nameIndex < 0 || inputIndex < 0 || outputIndex < 0) return emptyMap()
+        return lines.drop(1).mapNotNull { line ->
+            val fields = line.trim().split(Regex("\\s+"))
+            val name = fields.getOrNull(nameIndex)?.takeIf { it != "lo0" } ?: return@mapNotNull null
+            val received = fields.getOrNull(inputIndex)?.toLongOrNull() ?: return@mapNotNull null
+            val sent = fields.getOrNull(outputIndex)?.toLongOrNull() ?: return@mapNotNull null
+            name to NetworkCounters(received, sent)
+        }.toMap()
+    }
+
+    @Synchronized
+    private fun networkRate(key: String, current: Map<String, NetworkCounters>): NetworkStats {
+        if (current.isEmpty()) return NetworkStats(-1, -1)
+        val now = System.nanoTime()
+        val previousAt = nativeNetworkAt.put(key, now)
+        val previous = nativeNetworkCounters.put(key, current)
+        if (previousAt == null || previous == null) return NetworkStats(0, 0)
+        val elapsed = (now - previousAt) / 1_000_000_000.0
+        if (elapsed <= 0) return NetworkStats(0, 0)
+        val received = current.mapNotNull { (name, count) -> previous[name]?.let { (count.received - it.received).coerceAtLeast(0) } }.sum()
+        val sent = current.mapNotNull { (name, count) -> previous[name]?.let { (count.transmitted - it.transmitted).coerceAtLeast(0) } }.sum()
+        return NetworkStats((received / elapsed).toLong(), (sent / elapsed).toLong())
+    }
+
+    private fun runCommand(vararg command: String): String? = try {
+        val process = ProcessBuilder(*command).redirectErrorStream(true).start()
+        if (!process.waitFor(2, TimeUnit.SECONDS)) {
+            process.destroyForcibly()
+            null
+        } else if (process.exitValue() == 0) process.inputStream.bufferedReader().use { it.readText() } else null
+    } catch (_: Exception) {
+        null
+    }
 
     fun snapshot(): MonitorSnapshot {
         val claude = claudeUsage()
@@ -413,7 +485,7 @@ object SystemStats {
         }
     }
 
-    private fun nvidiaGpus(): List<GpuStats> {
+    internal fun nvidiaGpus(): List<GpuStats> {
         return try {
             val process = ProcessBuilder(
                 "nvidia-smi",

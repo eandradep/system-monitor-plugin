@@ -30,7 +30,7 @@ intellijPlatform {
         token = providers.gradleProperty("intellijPlatformPublishingToken")
     }
     pluginConfiguration {
-        description = "Monitorea CPU, RAM, red y GPU AMD, Intel y NVIDIA en IDEs IntelliJ; muestra cuotas semanales de Claude Code, Codex y Antigravity y modelos locales de Ollama. Red y GPU están implementadas actualmente para Linux."
+        description = "Monitorea CPU y RAM en Linux, Windows y macOS, además de tráfico de red y GPU compatibles por sistema; muestra cuotas de Claude Code, Codex y Antigravity y modelos locales de Ollama."
         changeNotes = """
             <h3>Novedades de la versión 1.0.2</h3>
             <ul>
@@ -41,7 +41,8 @@ intellijPlatform {
             </ul>
             <h3>Limitaciones conocidas</h3>
             <ul>
-              <li>Windows y macOS no tienen todavía métricas nativas de red y GPU, y no se validaron en esta versión.</li>
+              <li>Red usa PowerShell en Windows y netstat en macOS. GPU en ambos sistemas requiere nvidia-smi; AMD e Intel continúan soportadas mediante sus proveedores Linux.</li>
+              <li>Windows y macOS requieren validación manual en sus IDEs objetivo antes de publicar.</li>
               <li>Codex requiere CLI instalado y autenticado; no lee la sesión de Codex Desktop.</li>
               <li>Claude depende de que Claude Code actualice los datos de status line; Antigravity requiere su CLI autenticado para consultar la cuota en reposo.</li>
             </ul>

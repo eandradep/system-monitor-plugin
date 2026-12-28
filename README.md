@@ -1,7 +1,7 @@
 # 🖥️ System Monitor Gauges
 
-<p align="center">
-  <img alt="Linux" src="https://img.shields.io/badge/Linux-supported-FCC624?logo=linux&logoColor=111111">
+<p style="text-align: center;">
+  <img alt="Linux, Windows y macOS" src="https://img.shields.io/badge/Linux%20%7C%20Windows%20%7C%20macOS-supported-4C9A2A">
   <img alt="Kotlin" src="https://img.shields.io/badge/Kotlin-2.1.20-7F52FF?logo=kotlin&logoColor=white">
   <img alt="IntelliJ Platform" src="https://img.shields.io/badge/IntelliJ%20Platform-2025.2-000000?logo=intellijidea&logoColor=white">
   <img alt="Gradle" src="https://img.shields.io/badge/Gradle-wrapper-02303A?logo=gradle&logoColor=white">
@@ -9,7 +9,7 @@
 
 Plugin para IntelliJ IDEA y WebStorm que muestra el uso del equipo mientras trabajas: CPU, memoria, tráfico de red y una gráfica independiente por cada GPU detectada, integrada o dedicada.
 
-> **Estado:** prototipo en desarrollo. La implementación y las fuentes de métricas actuales están orientadas a Linux.
+> **Estado:** prototipo en desarrollo. CPU y RAM funcionan en Linux, Windows y macOS. Las métricas de red tienen proveedores nativos iniciales para los tres sistemas; las GPU AMD e Intel se detectan en Linux y NVIDIA puede leerse en cualquier sistema con `nvidia-smi` disponible. Windows y macOS aún requieren validación manual antes de publicar.
 
 ## ✨ Funciones
 
@@ -31,19 +31,19 @@ Haz clic en los medidores de la barra de estado para abrir **System Monitor**. S
 | --- | --- | --- |
 | CPU | <code>OperatingSystemMXBean</code> | Carga reciente del sistema; la primera lectura puede no estar disponible. |
 | RAM | Linux: <code>/proc/meminfo</code>; otros sistemas: <code>OperatingSystemMXBean</code> | Calcula memoria usada a partir de <code>MemTotal</code> y <code>MemAvailable</code> en Linux. |
-| Red | Linux: <code>/proc/net/dev</code> | Agrega interfaces distintas de <code>lo</code>; muestra RX (descarga) y TX (subida). macOS y Windows quedan como proveedores por implementar. |
+| Red | Linux: <code>/proc/net/dev</code>; Windows: <code>Get-NetAdapterStatistics</code> vía PowerShell; macOS: <code>netstat -ibn</code> | Calcula RX (descarga) y TX (subida) a partir de contadores acumulados. La primera lectura solo establece una base y puede mostrar cero. |
 | AMD | Linux: <code>/sys/class/drm/card*/device/</code> | Usa métricas del controlador <code>amdgpu</code>; también incluye GPU integrada AMD. |
 | Intel | <code>intel_gpu_top</code> | Instala <code>intel-gpu-tools</code>; los contadores pueden depender de permisos del sistema. |
-| NVIDIA | <code>nvidia-smi</code> | Requiere el controlador NVIDIA y que <code>nvidia-smi</code> esté en el PATH. |
+| NVIDIA | <code>nvidia-smi</code> | Requiere el controlador NVIDIA y que <code>nvidia-smi</code> esté en el PATH; funciona en las plataformas donde el controlador lo instala. |
 | Ollama | <code>ollama list</code> | Comprueba el daemon local y enumera los modelos instalados; si el comando no está disponible, muestra el indicador como no instalado. |
 
 Si el proveedor de una GPU no puede leer el uso o la memoria, el dispositivo puede aparecer con sus métricas como n/d.
 
-Las fuentes dependientes del sistema se seleccionan mediante `PlatformMetricsProvider`; cada nueva implementación de macOS o Windows puede aportar red y GPU sin cambiar la vista. Las fuentes sin soporte se muestran como n/d.
+Las fuentes dependientes del sistema se seleccionan mediante `PlatformMetricsProvider`. Las fuentes sin soporte se muestran como n/d.
 
 ## 🚀 Probar en un IDE
 
-Requisitos: Linux, JDK 21 y un IDE compatible con IntelliJ Platform 2025.2 o posterior.
+Requisitos: Linux, Windows o macOS, JDK 21 y un IDE compatible con IntelliJ Platform 2025.2 o posterior. Para verificar red en Windows se necesita PowerShell con `Get-NetAdapterStatistics`; en macOS, `/usr/sbin/netstat`. Los anillos de GPU NVIDIA requieren el controlador y `nvidia-smi` en PATH.
 
 1. Clona el repositorio y entra en su directorio.
 2. Ejecuta <code>./gradlew runIde</code>.
@@ -130,6 +130,6 @@ src/test/kotlin/                         # Pruebas de métricas
 
 El proyecto usa Kotlin, Gradle Wrapper y JDK 21. Las dependencias del IDE y la versión mínima de plataforma se configuran en <code>build.gradle.kts</code>.
 
-## 🗺️ Alcance actual
+## 🗺️ Preparación para publicación
 
-El objetivo inmediato es validar la experiencia en Linux y mejorar progresivamente **System Monitor**. El soporte para Windows y macOS, configuraciones avanzadas y más detalles de métricas quedan para futuras iteraciones.
+Antes de publicar, ejecuta `./gradlew test buildPlugin` y valida el ZIP en IDEs sobre Windows y macOS además de Linux. Comprueba que las métricas no disponibles se representen como n/d y que el plugin arranque aunque falten PowerShell, `netstat` o `nvidia-smi`. El ZIP del plugin es multiplataforma; no incluye binarios nativos.

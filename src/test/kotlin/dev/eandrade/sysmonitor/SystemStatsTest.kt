@@ -245,12 +245,42 @@ llama3.2:latest                    abcd1234        2.0 GB    1 day ago
     fun selectsPlatformSpecificMetricsAndKeepsUnsupportedSourcesUnavailable() {
         val linux = LinuxMetricsProvider({ 42 }, { NetworkStats(10, 20) }, { emptyList() })
         val portable = PortableMetricsProvider { 37 }
+        val native = NativeMetricsProvider({ 50 }, { NetworkStats(30, 40) }, { emptyList() })
 
         assertEquals(42, platformMetricsProvider("Linux", linux, portable).ramPercent())
         assertEquals(NetworkStats(10, 20), platformMetricsProvider("Linux", linux, portable).network())
         assertEquals(37, platformMetricsProvider("Mac OS X", linux, portable).ramPercent())
         assertEquals(NetworkStats(-1, -1), platformMetricsProvider("Mac OS X", linux, portable).network())
         assertEquals(NetworkStats(-1, -1), platformMetricsProvider("Windows 11", linux, portable).network())
+        assertEquals(50, platformMetricsProvider("Windows 11", linux, portable, native, native).ramPercent())
+        assertEquals(NetworkStats(30, 40), platformMetricsProvider("Mac OS X", linux, portable, native, native).network())
+        assertEquals(37, platformMetricsProvider("FreeBSD", linux, portable, native, native).ramPercent())
+    }
+
+    @Test
+    fun parsesWindowsNetworkAdapterCountersFromJson() {
+        val counters = SystemStats.parseWindowsNetworkCounters(
+            """[{"Name":"Ethernet","ReceivedBytes":1024,"SentBytes":2048},{"Name":"Wi-Fi","ReceivedBytes":512,"SentBytes":256}]""",
+        )
+
+        assertEquals(2, counters.size)
+        assertEquals(1024L, counters["Ethernet"]?.received)
+        assertEquals(2048L, counters["Ethernet"]?.transmitted)
+        assertTrue(SystemStats.parseWindowsNetworkCounters("not json").isEmpty())
+    }
+
+    @Test
+    fun parsesMacosNetstatByteCountersAndSkipsLoopback() {
+        val counters = SystemStats.parseMacosNetworkCounters(
+            """Name Mtu Network Address Ipkts Ierrs Ibytes Opkts Oerrs Obytes Colls
+en0 1500 <Link#1> aa 10 0 4096 8 0 2048 0
+lo0 16384 <Link#2> bb 10 0 100 10 0 100 0
+""",
+        )
+
+        assertEquals(1, counters.size)
+        assertEquals(4096L, counters["en0"]?.received)
+        assertEquals(2048L, counters["en0"]?.transmitted)
     }
 
     @Test
