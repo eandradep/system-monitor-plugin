@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.0.3
+
+### Recursos y sensores
+
+- Abre **Recursos** desde los medidores de la barra de estado. Consulta el resumen del equipo y las gráficas de CPU, RAM, GPU, VRAM y red durante uno o cinco minutos.
+- Pausa la vista sin interrumpir el muestreo y pasa el cursor sobre las gráficas para consultar valores históricos. CPU y RAM incluyen medias y picos.
+- Consulta las temperaturas de CPU y GPU y las RPM de la placa cuando el hardware las expone. Los ventiladores se agrupan al pie del panel. La velocidad de la GPU conserva la unidad del controlador.
+
+### Modelos de IA e idioma
+
+- Los iconos de IA abren una tabla de Claude Code, Codex y Antigravity con consumo, cuota restante, tiempo hasta el reinicio y hora local de renovación.
+- Ollama distingue modelos instalados y cargados. Muestra tamaño en disco, procesador y contexto en tokens cuando están disponibles.
+- El panel y los indicadores usan español si el IDE está en español e inglés en los demás casos.
+
+### Compatibilidad
+
+- Se añade tráfico de red mediante PowerShell en Windows y netstat en macOS. NVIDIA usa nvidia-smi donde el controlador lo ofrece.
+- Windows puede leer CPU y ventiladores de LibreHardwareMonitor u OpenHardwareMonitor. macOS admite sensores compatibles mediante osx-cpu-temp e iStats. Linux utiliza hwmon y zonas térmicas de sysfs.
+- Las pruebas físicas se realizaron en Linux. Windows y macOS se comprobaron con datos simulados y requieren validación en equipos reales.
+
 ## 1.0.2 — 2026-12-02
 
 ### Novedades
